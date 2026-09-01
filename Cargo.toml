@@ -1,0 +1,46 @@
+[package]
+name = "snapai"
+version = "0.1.0"
+edition = "2021"
+description = "Fast macOS screenshot & screen-recording tool built for feeding AI agents via the clipboard"
+license = "MIT"
+
+[dependencies]
+# Apple frameworks (objc2 0.6 family)
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSData", "NSDictionary", "NSEnumerator", "NSError", "NSGeometry", "NSObject", "NSObjCRuntime", "NSString", "NSURL", "NSValue", "NSRange", "NSCoder", "NSDate"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSScreen", "NSEvent", "NSPasteboard", "NSPasteboardItem", "NSImage", "NSImageRep", "NSImageView", "NSControl", "NSCell", "NSImageCell", "NSGraphicsContext", "NSCursor", "NSColor", "NSRunningApplication", "NSWorkspace", "NSGraphics", "NSAppearance", "objc2-core-graphics", "objc2-core-foundation"] }
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "SCStream", "SCShareableContent", "SCScreenshotManager", "SCRecordingOutput", "SCError", "libc", "block2", "dispatch2", "objc2-core-media", "objc2-core-graphics", "objc2-av-foundation", "objc2-core-foundation"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBase", "CGGeometry", "CGImage", "CGContext", "CGColor", "CGColorSpace", "CGDataProvider", "CGDirectDisplay", "CGDisplayConfiguration", "CGEvent", "CGEventTypes", "CGWindow", "libc"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFData", "CFArray", "CFDictionary", "CFString", "CFNumber", "CFCGTypes"] }
+objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMBase", "CMTime", "CMSampleBuffer", "CMFormatDescription", "objc2-core-video"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVReturn"] }
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVMediaFormat", "AVVideoSettings"] }
+block2 = "0.6"
+dispatch2 = "0.3"
+libc = "0.2"
+
+# menu bar + hotkeys
+tray-icon = "0.24"
+global-hotkey = "0.8"
+
+# imaging
+fast_image_resize = "6"
+png = "0.18"
+
+# misc
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+anyhow = "1"
+dirs = "6"
+chrono = "0.4"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

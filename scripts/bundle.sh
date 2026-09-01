@@ -1,0 +1,51 @@
+#!/bin/sh
+# Build a release binary and wrap it in SnapAI.app (menu-bar-only, LSUIElement).
+# Usage: scripts/bundle.sh [--install]   (--install copies to /Applications)
+set -e
+cd "$(dirname "$0")/.."
+cargo build --release
+APP=target/SnapAI.app
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp target/release/snapai "$APP/Contents/MacOS/snapai"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>SnapAI</string>
+  <key>CFBundleDisplayName</key><string>SnapAI</string>
+  <key>CFBundleIdentifier</key><string>dev.snapai.app</string>
+  <key>CFBundleVersion</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleExecutable</key><string>snapai</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>SnapAI captures screenshots and screen recordings and copies them to the clipboard.</string>
+</dict>
+</plist>
+PLIST
+# Prefer a real identity (SNAPAI_SIGN_IDENTITY, or the "SnapAI Dev" cert from
+# scripts/make-signing-cert.sh): macOS ties the Screen Recording permission to the
+# signature, and an ad-hoc signature changes on every build.
+IDENTITY="${SNAPAI_SIGN_IDENTITY:-}"
+if [ -z "$IDENTITY" ] && security find-identity -v -p codesigning 2>/dev/null | grep -q "SnapAI Dev"; then IDENTITY="SnapAI Dev"; fi
+if [ -n "$IDENTITY" ]; then
+  codesign --force --sign "$IDENTITY" --identifier dev.snapai.app "$APP"
+  echo "signed with '$IDENTITY'"
+else
+  codesign --force --sign - --identifier dev.snapai.app "$APP"
+  echo "signed ad-hoc (permission resets on rebuild; run scripts/make-signing-cert.sh once to fix)"
+fi
+echo "built $APP"
+if [ "$1" = "--install" ]; then
+  rm -rf /Applications/SnapAI.app
+  cp -R "$APP" /Applications/SnapAI.app
+  # CLI symlink
+  mkdir -p "$HOME/.local/bin"
+  ln -sf /Applications/SnapAI.app/Contents/MacOS/snapai "$HOME/.local/bin/snapai"
+  echo "installed /Applications/SnapAI.app and ~/.local/bin/snapai"
+fi
