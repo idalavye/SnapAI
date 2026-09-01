@@ -118,10 +118,21 @@ pub struct App {
 // ---------- lifecycle ----------
 
 pub fn ensure_permission() -> bool {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REQUESTED: AtomicBool = AtomicBool::new(false);
+
     if CGPreflightScreenCaptureAccess() {
         return true;
     }
-    log::warn!("screen recording permission missing; requesting");
+    // Ask TCC at most once per process: every CGRequestScreenCaptureAccess
+    // call re-posts the "allow in System Settings" notification, and the
+    // preflight result is cached per process anyway, so a grant only takes
+    // effect after SnapAI is relaunched.
+    if REQUESTED.swap(true, Ordering::SeqCst) {
+        log::warn!("screen recording permission still denied (grant, then quit and reopen SnapAI)");
+        return false;
+    }
+    log::warn!("screen recording permission missing; requesting once");
     CGRequestScreenCaptureAccess()
 }
 
@@ -339,7 +350,7 @@ impl App {
 
     fn begin(&mut self, purpose: Purpose, region: bool, window: bool) {
         if !ensure_permission() {
-            self.fail("Screen Recording permission required (System Settings → Privacy & Security)");
+            self.fail("Screen Recording permission denied: enable SnapAI in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen SnapAI (a rebuilt ad-hoc app needs re-granting; see scripts/make-signing-cert.sh)");
             return;
         }
         self.phase = Phase::FetchingContent { purpose, region, window };

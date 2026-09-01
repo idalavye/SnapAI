@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/AppIcon.png" width="128" alt="SnapAI icon"></p>
+
 # SnapAI
 
 Fast macOS screenshot & screen-recording tool written in Rust, built for handing
@@ -23,7 +25,13 @@ scripts/bundle.sh --install      # SnapAI.app in /Applications + ~/.local/bin/sn
 First run asks for **Screen Recording** permission (System Settings → Privacy & Security).
 Run `scripts/make-signing-cert.sh` once first: it creates a self-signed "SnapAI Dev"
 certificate so the permission survives rebuilds (ad-hoc signatures change every build and
-macOS then forgets the grant).
+macOS then forgets the grant), resets the stale permission entry, reinstalls the app and
+opens the Screen Recording pane. Toggle SnapAI on there, then **quit and reopen SnapAI**:
+macOS caches the answer per process, so a grant only takes effect after a relaunch.
+
+If SnapAI shows as enabled in System Settings but still reports "permission denied", the
+toggle belongs to an older build's signature. Run the script above (or
+`tccutil reset ScreenCapture dev.snapai.app`, reinstall, re-grant, relaunch).
 
 SnapAI uses the **native macOS screenshot shortcuts**. Hand them over once with
 
