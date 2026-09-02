@@ -1,10 +1,11 @@
 //! User feedback: notification banners and sounds (fire-and-forget).
 //!
-//! Banners go through UserNotifications so they belong to SnapAI itself: the
-//! click then reaches our delegate and opens the capture. Shelling out to
-//! `osascript` would post the banner as Script Editor, and clicking it would
-//! open Script Editor instead of the file; that path is only a fallback for
-//! unbundled builds or a denied notification authorization.
+//! Banners go through UserNotifications when macOS lets us (bundled app signed
+//! with an Apple-issued certificate): the click then reaches our delegate and
+//! opens the capture. Otherwise the daemon shows its own floating toast
+//! ([`crate::toast`]) with the same behaviour. Shelling out to `osascript` posts
+//! the banner as Script Editor (clicking it opens Script Editor), so that path
+//! is only used by oneshot runs, which exit before a toast could be seen.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,8 @@ use crate::config::NotifyConfig;
 static NATIVE: AtomicBool = AtomicBool::new(false);
 /// Requests handed to the notification center that have not been acknowledged yet.
 static PENDING: AtomicUsize = AtomicUsize::new(0);
+/// Long-running daemon: an in-app toast can stay on screen after a capture.
+static DAEMON: AtomicBool = AtomicBool::new(false);
 
 /// Category for banners that point at a capture on disk. Clicking the banner
 /// opens the file with its default app (Preview / QuickTime); the "Options"
@@ -91,9 +94,10 @@ impl NotificationDelegate {
 /// Attach the delegate and ask for notification authorization once. Must run on
 /// the main thread before the app finishes launching, otherwise macOS drops the
 /// click that relaunched us.
-pub fn init(_mtm: MainThreadMarker) {
+pub fn init(_mtm: MainThreadMarker, daemon: bool) {
+    DAEMON.store(daemon, Ordering::SeqCst);
     if NSBundle::mainBundle().bundleIdentifier().is_none() {
-        log::info!("not running from an app bundle; using osascript banners");
+        log::info!("not running from an app bundle; using in-app banners");
         return;
     }
     let center = UNUserNotificationCenter::currentNotificationCenter();
@@ -118,7 +122,7 @@ pub fn init(_mtm: MainThreadMarker) {
     let done = RcBlock::new(|granted: Bool, err: *mut NSError| {
         if !granted.as_bool() {
             NATIVE.store(false, Ordering::SeqCst);
-            log::warn!("notifications not authorized; enable SnapAI in System Settings → Notifications");
+            log::info!("native notifications unavailable (needs an Apple-issued signing certificate); using in-app banners");
         }
         if !err.is_null() {
             log::warn!("notification authorization: {}", unsafe { &*err });
@@ -135,6 +139,12 @@ pub fn banner(cfg: &NotifyConfig, title: &str, body: &str, target: Option<&Path>
     }
     if NATIVE.load(Ordering::SeqCst) && post_native(title, body, target) {
         return;
+    }
+    if DAEMON.load(Ordering::SeqCst) {
+        if let Some(mtm) = MainThreadMarker::new() {
+            crate::toast::show(mtm, title, body, target);
+            return;
+        }
     }
     post_osascript(title, body);
 }
@@ -162,10 +172,15 @@ fn post_native(title: &str, body: &str, target: Option<&Path>) -> bool {
 
     PENDING.fetch_add(1, Ordering::SeqCst);
     let (title, body) = (title.to_string(), body.to_string());
+    let target = target.map(Path::to_path_buf);
     let done = RcBlock::new(move |err: *mut NSError| {
         if !err.is_null() {
             log::warn!("notification rejected: {}", unsafe { &*err });
-            post_osascript(&title, &body);
+            NATIVE.store(false, Ordering::SeqCst);
+            match MainThreadMarker::new() {
+                Some(mtm) if DAEMON.load(Ordering::SeqCst) => crate::toast::show(mtm, &title, &body, target.as_deref()),
+                _ => post_osascript(&title, &body),
+            }
         }
         PENDING.fetch_sub(1, Ordering::SeqCst);
     });

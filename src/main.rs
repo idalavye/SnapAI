@@ -10,6 +10,7 @@ mod ipc;
 mod notify;
 mod overlay;
 mod record;
+mod toast;
 mod tray;
 mod util;
 

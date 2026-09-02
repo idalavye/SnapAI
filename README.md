@@ -39,6 +39,18 @@ SnapAI uses the **native macOS screenshot shortcuts**. Hand them over once with
 scripts/macos-shortcuts.sh disable     # `restore` brings the Apple shortcuts back
 ```
 
+### Capture banners
+
+After every capture SnapAI shows a small banner in the top-right corner with a
+thumbnail: **click it** to open the file with its default app (Preview / QuickTime),
+or press **Finder** to reveal it. This is an in-app panel, so it needs no permission.
+
+Native macOS notifications (Notification Center) are only used when the app is signed
+with an **Apple-issued** certificate: for self-signed or ad-hoc builds macOS rejects the
+authorization request. If you want real notifications, get a free "Apple Development"
+certificate (Xcode → Settings → Accounts → add your Apple ID → Manage Certificates);
+`scripts/bundle.sh` picks it up automatically, or set `SNAPAI_SIGN_IDENTITY`.
+
 ## Usage
 
 ```bash
@@ -128,4 +140,6 @@ src/record.rs    SCStream + SCRecordingOutput, keyframe tap for the contact shee
 src/image.rs     BGRA→RGBA, resize (fast_image_resize), PNG, contact sheet
 src/clipboard.rs NSPasteboard (PNG + string + file URL)
 src/tray.rs      menu bar item, src/hotkeys.rs global hotkeys, src/ipc.rs unix socket
+src/notify.rs    banners (native UNUserNotificationCenter when authorized, else src/toast.rs)
+src/toast.rs     in-app capture banner (NSPanel): click opens, "Finder" reveals
 ```

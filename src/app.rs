@@ -143,7 +143,7 @@ pub fn run(cfg: Config, initial: Option<Action>, oneshot: bool) -> Result<()> {
     let mtm = MainThreadMarker::new().expect("must run on main thread");
     let ns_app = NSApplication::sharedApplication(mtm);
     ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
-    notify::init(mtm);
+    notify::init(mtm, !oneshot);
 
     let app = Rc::new(RefCell::new(App {
         mtm,

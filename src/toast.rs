@@ -1,0 +1,233 @@
+//! In-app capture banner ("toast"): a small floating panel in the top-right
+//! corner of the main screen, shown after a capture when native notifications
+//! are unavailable.
+//!
+//! macOS only lets apps signed with an Apple-issued certificate post native
+//! notifications; ad-hoc or self-signed builds get "Notifications are not
+//! allowed for this application". Shelling out to `osascript` posts the banner
+//! as Script Editor, and clicking it opens Script Editor. This panel needs no
+//! permission at all: clicking it opens the capture with its default app
+//! (Preview / QuickTime) and the Finder button reveals it.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{
+    define_class, msg_send, sel, AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly,
+    Message,
+};
+use objc2_app_kit::{
+    NSApplication, NSBackingStoreType, NSBezelStyle, NSBezierPath, NSButton, NSColor, NSControlSize,
+    NSEvent, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSScreen,
+    NSStatusWindowLevel, NSTextField, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
+};
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
+
+const WIDTH: f64 = 380.0;
+const HEIGHT: f64 = 78.0;
+const MARGIN: f64 = 12.0;
+const RADIUS: f64 = 14.0;
+const THUMB: f64 = 54.0;
+const BUTTON_W: f64 = 66.0;
+const DISMISS_SECS: f64 = 7.0;
+
+struct ToastIvars {
+    /// Capture to open on click; `None` for informational banners.
+    target: Option<PathBuf>,
+}
+
+define_class!(
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "SnapAIToastView"]
+    #[ivars = ToastIvars]
+    struct ToastView;
+
+    impl ToastView {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let bounds = self.bounds();
+            let inset = NSRect::new(
+                NSPoint::new(bounds.origin.x + 0.5, bounds.origin.y + 0.5),
+                NSSize::new(bounds.size.width - 1.0, bounds.size.height - 1.0),
+            );
+            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, RADIUS, RADIUS);
+            NSColor::windowBackgroundColor().colorWithAlphaComponent(0.97).set();
+            path.fill();
+            NSColor::separatorColor().set();
+            path.setLineWidth(1.0);
+            path.stroke();
+        }
+
+        /// Labels and the thumbnail are NSControls and would swallow clicks;
+        /// route everything except the Finder button to this view.
+        #[unsafe(method_id(hitTest:))]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            let hit: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: point] };
+            match hit {
+                Some(v) if v.isKindOfClass(NSButton::class()) => Some(v),
+                Some(_) => Some(Retained::into_super(self.retain())),
+                None => None,
+            }
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _event: &NSEvent) {
+            if let Some(p) = &self.ivars().target {
+                crate::notify::open(p);
+            }
+            dismiss();
+        }
+
+        #[unsafe(method(reveal:))]
+        fn reveal(&self, _sender: Option<&AnyObject>) {
+            if let Some(p) = &self.ivars().target {
+                crate::notify::reveal_in_finder(p);
+            }
+            dismiss();
+        }
+    }
+);
+
+impl ToastView {
+    fn new(mtm: MainThreadMarker, frame: NSRect, target: Option<PathBuf>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(ToastIvars { target });
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Retained<NSPanel>>> = const { RefCell::new(None) };
+}
+/// Generation counter so a stale dismiss timer never closes a newer toast.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Show (or replace) the toast. `target` is the capture the banner refers to.
+pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path>) {
+    dismiss();
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+
+    let Some(screen) = NSScreen::mainScreen(mtm) else { return };
+    let visible = screen.visibleFrame();
+    let origin = NSPoint::new(
+        visible.origin.x + visible.size.width - WIDTH - MARGIN,
+        visible.origin.y + visible.size.height - HEIGHT - MARGIN,
+    );
+    let frame = NSRect::new(origin, NSSize::new(WIDTH, HEIGHT));
+    let bounds = NSRect::new(NSPoint::new(0.0, 0.0), frame.size);
+
+    let panel: Retained<NSPanel> = unsafe {
+        msg_send![
+            NSPanel::alloc(mtm),
+            initWithContentRect: frame,
+            styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+            backing: NSBackingStoreType::Buffered,
+            defer: false
+        ]
+    };
+    unsafe { panel.setReleasedWhenClosed(false) };
+    panel.setLevel(NSStatusWindowLevel);
+    panel.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Stationary
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    panel.setAnimationBehavior(NSWindowAnimationBehavior::UtilityWindow);
+    panel.setFloatingPanel(true);
+    panel.setBecomesKeyOnlyIfNeeded(true);
+    panel.setHidesOnDeactivate(false);
+    panel.setOpaque(false);
+    panel.setHasShadow(true);
+    panel.setBackgroundColor(Some(&NSColor::clearColor()));
+
+    let view = ToastView::new(mtm, bounds, target.map(Path::to_path_buf));
+
+    // Thumbnail of the capture (falls back to the app icon).
+    let thumb_frame = NSRect::new(
+        NSPoint::new(MARGIN, (HEIGHT - THUMB) / 2.0),
+        NSSize::new(THUMB, THUMB),
+    );
+    let thumb = NSImageView::initWithFrame(NSImageView::alloc(mtm), thumb_frame);
+    thumb.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+    thumb.setEditable(false);
+    thumb.setAnimates(false);
+    let image = target
+        .and_then(|p| NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&p.to_string_lossy())))
+        .filter(|img| img.size().width > 0.0)
+        .or_else(|| NSApplication::sharedApplication(mtm).applicationIconImage());
+    thumb.setImage(image.as_deref());
+    view.addSubview(&thumb);
+
+    let text_x = MARGIN + THUMB + 12.0;
+    let text_w = WIDTH - text_x - MARGIN - if target.is_some() { BUTTON_W + 10.0 } else { 0.0 };
+
+    let title_label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+    title_label.setFrame(NSRect::new(NSPoint::new(text_x, 14.0), NSSize::new(text_w, 18.0)));
+    title_label.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+    title_label.setTextColor(Some(&NSColor::labelColor()));
+    title_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    view.addSubview(&title_label);
+
+    let body_label = NSTextField::labelWithString(&NSString::from_str(body), mtm);
+    body_label.setFrame(NSRect::new(NSPoint::new(text_x, 33.0), NSSize::new(text_w, 32.0)));
+    body_label.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    body_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    body_label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+    body_label.setMaximumNumberOfLines(2);
+    view.addSubview(&body_label);
+
+    if target.is_some() {
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Finder"),
+                Some(&view),
+                Some(sel!(reveal:)),
+                mtm,
+            )
+        };
+        button.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+        button.setControlSize(NSControlSize::Small);
+        button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        button.setFrame(NSRect::new(
+            NSPoint::new(WIDTH - MARGIN - BUTTON_W, (HEIGHT - 22.0) / 2.0),
+            NSSize::new(BUTTON_W, 22.0),
+        ));
+        view.addSubview(&button);
+    }
+
+    panel.setContentView(Some(&view));
+    panel.orderFrontRegardless();
+    CURRENT.with(|c| *c.borrow_mut() = Some(panel));
+
+    let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
+        if GENERATION.load(Ordering::SeqCst) == generation {
+            dismiss();
+        }
+    });
+    let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(DISMISS_SECS, false, &block) };
+}
+
+/// Hide the current toast, if any.
+pub fn dismiss() {
+    if let Some(panel) = CURRENT.with(|c| c.borrow_mut().take()) {
+        panel.orderOut(None);
+        panel.close();
+    }
+}

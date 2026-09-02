@@ -31,11 +31,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-# Prefer a real identity (SNAPAI_SIGN_IDENTITY, or the "SnapAI Dev" cert from
-# scripts/make-signing-cert.sh): macOS ties the Screen Recording permission to the
+# Prefer a real identity: SNAPAI_SIGN_IDENTITY, else an Apple-issued "Apple Development"
+# cert (needed for native notifications), else the self-signed "SnapAI Dev" cert from
+# scripts/make-signing-cert.sh. macOS ties the Screen Recording permission to the
 # signature, and an ad-hoc signature changes on every build.
 IDENTITY="${SNAPAI_SIGN_IDENTITY:-}"
-if [ -z "$IDENTITY" ] && security find-identity -v -p codesigning 2>/dev/null | grep -q "SnapAI Dev"; then IDENTITY="SnapAI Dev"; fi
+IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+if [ -z "$IDENTITY" ] && echo "$IDS" | grep -q "Apple Development"; then IDENTITY="Apple Development"; fi
+if [ -z "$IDENTITY" ] && echo "$IDS" | grep -q "SnapAI Dev"; then IDENTITY="SnapAI Dev"; fi
 if [ -n "$IDENTITY" ]; then
   codesign --force --sign "$IDENTITY" --identifier dev.snapai.app "$APP"
   echo "signed with '$IDENTITY'"
