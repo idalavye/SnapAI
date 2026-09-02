@@ -22,8 +22,11 @@ keyUsage=critical,digitalSignature
 extendedKeyUsage=critical,codeSigning
 basicConstraints=critical,CA:false
 CFG
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$TMP/cfg" -keyout "$TMP/key.pem" -out "$TMP/cert.pem" 2>/dev/null
-openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12" -passout pass:snapai -name "$NAME"
+# Use the system LibreSSL: Homebrew OpenSSL 3 writes AES/PBKDF2 PKCS#12 files that
+# `security import` rejects ("MAC verification failed").
+OPENSSL=/usr/bin/openssl
+$OPENSSL req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$TMP/cfg" -keyout "$TMP/key.pem" -out "$TMP/cert.pem" 2>/dev/null
+$OPENSSL pkcs12 -export -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12" -passout pass:snapai -name "$NAME"
 security import "$TMP/id.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P snapai -T /usr/bin/codesign
 sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain "$TMP/cert.pem"
 rm -rf "$TMP"

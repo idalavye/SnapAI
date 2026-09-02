@@ -143,6 +143,7 @@ pub fn run(cfg: Config, initial: Option<Action>, oneshot: bool) -> Result<()> {
     let mtm = MainThreadMarker::new().expect("must run on main thread");
     let ns_app = NSApplication::sharedApplication(mtm);
     ns_app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    notify::init(mtm);
 
     let app = Rc::new(RefCell::new(App {
         mtm,
@@ -252,7 +253,7 @@ impl App {
 
     fn fail(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
-        notify::banner(&self.cfg.notify, "SnapAI", &msg);
+        notify::banner(&self.cfg.notify, "SnapAI", &msg, None);
         self.failed = true;
         self.reply(format!("err {msg}"));
         self.finish_action();
@@ -276,6 +277,7 @@ impl App {
     fn exit(&mut self) {
         ipc::cleanup();
         if self.oneshot {
+            notify::flush();
             // terminate() always exits 0; the CLI must report failures.
             std::process::exit(if self.failed { 1 } else { 0 });
         }
@@ -496,7 +498,12 @@ impl App {
         match self.save_screenshot(&img) {
             Ok((path, w, h)) => {
                 notify::sound(&self.cfg.notify);
-                notify::banner(&self.cfg.notify, "Screenshot copied", &format!("{w}×{h} · {}", path.display()));
+                notify::banner(
+                    &self.cfg.notify,
+                    "Screenshot copied",
+                    &format!("{w}×{h} · {}", path.display()),
+                    Some(&path),
+                );
                 self.reply(format!("ok {}", path.display()));
             }
             Err(e) => {
@@ -626,6 +633,7 @@ impl App {
                     &self.cfg.notify,
                     "Recording saved",
                     &format!("{} · {}", crate::util::fmt_duration(res.duration), res.path.display()),
+                    Some(&res.path),
                 );
                 let mut msg = format!("ok {}", res.path.display());
                 if let Some(s) = sheet {
