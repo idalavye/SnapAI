@@ -1,13 +1,14 @@
-//! In-app capture banner ("toast"): a small floating panel in the top-right
-//! corner of the main screen, shown after a capture when native notifications
-//! are unavailable.
+//! In-app capture banner ("toast"): a small card in the bottom-right corner of
+//! the main screen, shown after a capture when native notifications are
+//! unavailable.
 //!
 //! macOS only lets apps signed with an Apple-issued certificate post native
 //! notifications; ad-hoc or self-signed builds get "Notifications are not
 //! allowed for this application". Shelling out to `osascript` posts the banner
 //! as Script Editor, and clicking it opens Script Editor. This panel needs no
 //! permission at all: clicking it opens the capture with its default app
-//! (Preview / QuickTime) and the Finder button reveals it.
+//! (Preview / QuickTime) and the Finder button reveals it. It slides in from
+//! the right edge and fades out when dismissed.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -22,20 +23,31 @@ use objc2::{
     Message,
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSBezelStyle, NSBezierPath, NSButton, NSColor, NSControlSize,
-    NSEvent, NSFont, NSImage, NSImageScaling, NSImageView, NSLineBreakMode, NSPanel, NSScreen,
-    NSStatusWindowLevel, NSTextField, NSView, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSApplication, NSBackingStoreType, NSBezelStyle,
+    NSBezierPath, NSButton, NSColor, NSControlSize, NSEvent, NSFont, NSImage, NSImageScaling, NSImageView,
+    NSLineBreakMode, NSPanel, NSScreen, NSStatusWindowLevel, NSTextField, NSView, NSWindowAnimationBehavior,
+    NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSTimer};
 
-const WIDTH: f64 = 380.0;
-const HEIGHT: f64 = 78.0;
-const MARGIN: f64 = 12.0;
-const RADIUS: f64 = 14.0;
-const THUMB: f64 = 54.0;
+// Card geometry (flipped coordinates: origin top-left).
+const WIDTH: f64 = 236.0;
+const PAD: f64 = 12.0;
+const RADIUS: f64 = 16.0;
+const THUMB_H: f64 = 132.0;
+const THUMB_RADIUS: f64 = 8.0;
+const TITLE_Y: f64 = PAD + THUMB_H + 10.0;
+const BODY_Y: f64 = TITLE_Y + 20.0;
+const BUTTON_Y: f64 = BODY_Y + 34.0;
 const BUTTON_W: f64 = 66.0;
+const BUTTON_H: f64 = 22.0;
+const HEIGHT: f64 = BUTTON_Y + BUTTON_H + PAD;
+const MARGIN: f64 = 16.0;
+
 const DISMISS_SECS: f64 = 7.0;
+const SLIDE: f64 = 32.0;
+const IN_SECS: f64 = 0.32;
+const OUT_SECS: f64 = 0.22;
 
 struct ToastIvars {
     /// Capture to open on click; `None` for informational banners.
@@ -67,12 +79,21 @@ define_class!(
                 NSPoint::new(bounds.origin.x + 0.5, bounds.origin.y + 0.5),
                 NSSize::new(bounds.size.width - 1.0, bounds.size.height - 1.0),
             );
-            let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, RADIUS, RADIUS);
+            let card = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(inset, RADIUS, RADIUS);
             NSColor::windowBackgroundColor().colorWithAlphaComponent(0.97).set();
-            path.fill();
+            card.fill();
             NSColor::separatorColor().set();
-            path.setLineWidth(1.0);
-            path.stroke();
+            card.setLineWidth(1.0);
+            card.stroke();
+
+            // Backdrop behind the (letterboxed) thumbnail.
+            let well = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+                thumb_frame(),
+                THUMB_RADIUS,
+                THUMB_RADIUS,
+            );
+            NSColor::quaternaryLabelColor().set();
+            well.fill();
         }
 
         /// Labels and the thumbnail are NSControls and would swallow clicks;
@@ -112,6 +133,10 @@ impl ToastView {
     }
 }
 
+fn thumb_frame() -> NSRect {
+    NSRect::new(NSPoint::new(PAD, PAD), NSSize::new(WIDTH - 2.0 * PAD, THUMB_H))
+}
+
 thread_local! {
     static CURRENT: RefCell<Option<Retained<NSPanel>>> = const { RefCell::new(None) };
 }
@@ -125,17 +150,21 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
 
     let Some(screen) = NSScreen::mainScreen(mtm) else { return };
     let visible = screen.visibleFrame();
-    let origin = NSPoint::new(
-        visible.origin.x + visible.size.width - WIDTH - MARGIN,
-        visible.origin.y + visible.size.height - HEIGHT - MARGIN,
+    // Bottom-right, above the Dock (visibleFrame excludes it).
+    let final_frame = NSRect::new(
+        NSPoint::new(visible.origin.x + visible.size.width - WIDTH - MARGIN, visible.origin.y + MARGIN),
+        NSSize::new(WIDTH, HEIGHT),
     );
-    let frame = NSRect::new(origin, NSSize::new(WIDTH, HEIGHT));
-    let bounds = NSRect::new(NSPoint::new(0.0, 0.0), frame.size);
+    let start_frame = NSRect::new(
+        NSPoint::new(final_frame.origin.x + SLIDE, final_frame.origin.y),
+        final_frame.size,
+    );
+    let bounds = NSRect::new(NSPoint::new(0.0, 0.0), final_frame.size);
 
     let panel: Retained<NSPanel> = unsafe {
         msg_send![
             NSPanel::alloc(mtm),
-            initWithContentRect: frame,
+            initWithContentRect: start_frame,
             styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
             backing: NSBackingStoreType::Buffered,
             defer: false
@@ -149,25 +178,30 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
             | NSWindowCollectionBehavior::Stationary
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
-    panel.setAnimationBehavior(NSWindowAnimationBehavior::UtilityWindow);
+    panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
     panel.setFloatingPanel(true);
     panel.setBecomesKeyOnlyIfNeeded(true);
     panel.setHidesOnDeactivate(false);
     panel.setOpaque(false);
     panel.setHasShadow(true);
     panel.setBackgroundColor(Some(&NSColor::clearColor()));
+    panel.setAlphaValue(0.0);
 
     let view = ToastView::new(mtm, bounds, target.map(Path::to_path_buf));
 
     // Thumbnail of the capture (falls back to the app icon).
-    let thumb_frame = NSRect::new(
-        NSPoint::new(MARGIN, (HEIGHT - THUMB) / 2.0),
-        NSSize::new(THUMB, THUMB),
-    );
-    let thumb = NSImageView::initWithFrame(NSImageView::alloc(mtm), thumb_frame);
+    let thumb = NSImageView::initWithFrame(NSImageView::alloc(mtm), thumb_frame());
     thumb.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
     thumb.setEditable(false);
     thumb.setAnimates(false);
+    thumb.setWantsLayer(true);
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*thumb, layer] };
+    if let Some(layer) = layer {
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: THUMB_RADIUS];
+            let _: () = msg_send![&*layer, setMasksToBounds: true];
+        }
+    }
     let image = target
         .and_then(|p| NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&p.to_string_lossy())))
         .filter(|img| img.size().width > 0.0)
@@ -175,18 +209,17 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
     thumb.setImage(image.as_deref());
     view.addSubview(&thumb);
 
-    let text_x = MARGIN + THUMB + 12.0;
-    let text_w = WIDTH - text_x - MARGIN - if target.is_some() { BUTTON_W + 10.0 } else { 0.0 };
+    let text_w = WIDTH - 2.0 * PAD;
 
     let title_label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-    title_label.setFrame(NSRect::new(NSPoint::new(text_x, 14.0), NSSize::new(text_w, 18.0)));
+    title_label.setFrame(NSRect::new(NSPoint::new(PAD, TITLE_Y), NSSize::new(text_w, 18.0)));
     title_label.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
     title_label.setTextColor(Some(&NSColor::labelColor()));
     title_label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     view.addSubview(&title_label);
 
     let body_label = NSTextField::labelWithString(&NSString::from_str(body), mtm);
-    body_label.setFrame(NSRect::new(NSPoint::new(text_x, 33.0), NSSize::new(text_w, 32.0)));
+    body_label.setFrame(NSRect::new(NSPoint::new(PAD, BODY_Y), NSSize::new(text_w, 30.0)));
     body_label.setFont(Some(&NSFont::systemFontOfSize(11.0)));
     body_label.setTextColor(Some(&NSColor::secondaryLabelColor()));
     body_label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
@@ -194,6 +227,15 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
     view.addSubview(&body_label);
 
     if target.is_some() {
+        let hint = NSTextField::labelWithString(&NSString::from_str("Click to open"), mtm);
+        hint.setFrame(NSRect::new(
+            NSPoint::new(PAD, BUTTON_Y + 4.0),
+            NSSize::new(text_w - BUTTON_W - 8.0, 14.0),
+        ));
+        hint.setFont(Some(&NSFont::systemFontOfSize(10.0)));
+        hint.setTextColor(Some(&NSColor::tertiaryLabelColor()));
+        view.addSubview(&hint);
+
         let button = unsafe {
             NSButton::buttonWithTitle_target_action(
                 &NSString::from_str("Finder"),
@@ -206,14 +248,15 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
         button.setControlSize(NSControlSize::Small);
         button.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         button.setFrame(NSRect::new(
-            NSPoint::new(WIDTH - MARGIN - BUTTON_W, (HEIGHT - 22.0) / 2.0),
-            NSSize::new(BUTTON_W, 22.0),
+            NSPoint::new(WIDTH - PAD - BUTTON_W, BUTTON_Y),
+            NSSize::new(BUTTON_W, BUTTON_H),
         ));
         view.addSubview(&button);
     }
 
     panel.setContentView(Some(&view));
     panel.orderFrontRegardless();
+    animate(&panel, final_frame, 1.0, IN_SECS, None);
     CURRENT.with(|c| *c.borrow_mut() = Some(panel));
 
     let block = RcBlock::new(move |_timer: NonNull<NSTimer>| {
@@ -224,10 +267,32 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
     let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(DISMISS_SECS, false, &block) };
 }
 
-/// Hide the current toast, if any.
+/// Hide the current toast, if any (slides out to the right while fading).
 pub fn dismiss() {
     if let Some(panel) = CURRENT.with(|c| c.borrow_mut().take()) {
-        panel.orderOut(None);
-        panel.close();
+        let mut out = panel.frame();
+        out.origin.x += SLIDE;
+        let closing = panel.clone();
+        let done = RcBlock::new(move || {
+            closing.orderOut(None);
+            closing.close();
+        });
+        animate(&panel, out, 0.0, OUT_SECS, Some(&done));
     }
+}
+
+fn animate(
+    panel: &NSPanel,
+    frame: NSRect,
+    alpha: f64,
+    duration: f64,
+    completion: Option<&RcBlock<dyn Fn()>>,
+) {
+    let changes = RcBlock::new(|ctx: NonNull<NSAnimationContext>| {
+        unsafe { ctx.as_ref() }.setDuration(duration);
+        let proxy = panel.animator();
+        proxy.setAlphaValue(alpha);
+        proxy.setFrame_display(frame, true);
+    });
+    NSAnimationContext::runAnimationGroup_completionHandler(&changes, completion.map(|b| &**b));
 }

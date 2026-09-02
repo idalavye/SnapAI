@@ -41,9 +41,10 @@ scripts/macos-shortcuts.sh disable     # `restore` brings the Apple shortcuts ba
 
 ### Capture banners
 
-After every capture SnapAI shows a small banner in the top-right corner with a
+After every capture SnapAI slides a small card into the bottom-right corner with a
 thumbnail: **click it** to open the file with its default app (Preview / QuickTime),
-or press **Finder** to reveal it. This is an in-app panel, so it needs no permission.
+or press **Finder** to reveal it. It fades out after 7 s. This is an in-app panel, so it
+needs no permission.
 
 Native macOS notifications (Notification Center) are only used when the app is signed
 with an **Apple-issued** certificate: for self-signed or ad-hoc builds macOS rejects the
@@ -141,5 +142,5 @@ src/image.rs     BGRA→RGBA, resize (fast_image_resize), PNG, contact sheet
 src/clipboard.rs NSPasteboard (PNG + string + file URL)
 src/tray.rs      menu bar item, src/hotkeys.rs global hotkeys, src/ipc.rs unix socket
 src/notify.rs    banners (native UNUserNotificationCenter when authorized, else src/toast.rs)
-src/toast.rs     in-app capture banner (NSPanel): click opens, "Finder" reveals
+src/toast.rs     in-app capture card (animated NSPanel, bottom-right): click opens, "Finder" reveals
 ```
