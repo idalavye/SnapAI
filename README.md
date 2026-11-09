@@ -39,6 +39,12 @@ SnapAI uses the **native macOS screenshot shortcuts**. Hand them over once with
 scripts/macos-shortcuts.sh disable     # `restore` brings the Apple shortcuts back
 ```
 
+Until you do, macOS answers the same keystroke: registering a hotkey does not take it away
+from the system. On Cmd+Shift+4 the macOS crosshair takes the drag, saves a file on the
+Desktop and copies nothing, so SnapAI's overlay would never get a selection. SnapAI
+therefore skips its overlay on a colliding press and shows "macOS took Cmd+Shift+4"
+instead. `snapai doctor` lists which hotkeys still collide.
+
 ### Capture banners
 
 After every capture SnapAI slides a small card into the bottom-right corner with a
@@ -63,6 +69,7 @@ snapai rec                   # toggle recording (region select on start)
 snapai rec --duration 10     # standalone: record 10 s and exit
 snapai ctl rec stop          # raw daemon command; also: ping, shot region, quit
 snapai config --init         # create ~/.config/snapai/config.toml
+snapai doctor                # do macOS screenshot shortcuts still fire on the hotkeys?
 ```
 
 Every command prints `ok <path>` (or `err <reason>`) and exits non-zero on error, so it

@@ -19,12 +19,13 @@ use crate::capture::{self, ImageResult};
 use crate::clipboard::{self, ClipMode};
 use crate::config::Config;
 use crate::display::{self, Display};
-use crate::hotkeys::Hotkeys;
+use crate::hotkeys::{Hotkeys, Press};
 use crate::image::{self, PngOpts, Rgba};
 use crate::ipc;
 use crate::notify;
 use crate::overlay::{Overlay, OverlayResult, Selection};
 use crate::record::{RecordOptions, RecordResult, Recorder};
+use crate::shortcuts;
 use crate::tray::Tray;
 use crate::util::{timestamp, SendRetained};
 
@@ -60,6 +61,7 @@ pub type Reply = Option<mpsc::Sender<String>>;
 
 pub enum Event {
     Action(Action, Reply),
+    Hotkey(Press),
     Shareable(Result<SendRetained<SCShareableContent>, String>),
     Frozen(ImageResult),
     Overlay(OverlayResult),
@@ -186,7 +188,7 @@ pub fn run(cfg: Config, initial: Option<Action>, oneshot: bool) -> Result<()> {
                 }
             })?;
             a.tray = Some(tray);
-            let hk = Hotkeys::register(&a.cfg.hotkeys, |action| post(Event::Action(action, None)))?;
+            let hk = Hotkeys::register(&a.cfg.hotkeys, |press| post(Event::Hotkey(press)))?;
             a._hotkeys = Some(hk);
         }
         ipc::serve(|cmd, tx| match cmd.as_str() {
@@ -222,6 +224,7 @@ impl App {
         let mut a = app.borrow_mut();
         match ev {
             Event::Action(action, reply) => a.on_action(action, reply),
+            Event::Hotkey(press) => a.on_hotkey(press),
             Event::Shareable(r) => a.on_shareable(r),
             Event::Frozen(r) => a.on_frozen(r),
             Event::Overlay(r) => a.on_overlay(r),
@@ -285,6 +288,37 @@ impl App {
     }
 
     // ---------- actions ----------
+
+    /// A hotkey press. While macOS still owns the same keys it has just
+    /// started its own capture, which takes the drag and copies nothing;
+    /// SnapAI's frozen overlay on top of it would never get a selection and
+    /// stay on screen. So an overlay action says how to hand the keys over
+    /// instead. Instant actions (screen, window, stopping a recording) still
+    /// run: both captures finish, SnapAI's lands on the clipboard.
+    fn on_hotkey(&mut self, press: Press) {
+        let opens_overlay = match press.action {
+            Action::ShotRegion => true,
+            Action::RecToggle => !matches!(self.phase, Phase::Recording(_)),
+            _ => false,
+        };
+        if opens_overlay {
+            if let Some(owner) = shortcuts::system_owner(&press.hotkey) {
+                log::warn!(
+                    "{}: macOS shortcut \"{owner}\" took this keystroke; run {}",
+                    press.spec,
+                    shortcuts::FIX
+                );
+                notify::banner(
+                    &self.cfg.notify,
+                    &format!("macOS took {}", press.spec),
+                    &format!("Hand it over: {}", shortcuts::FIX),
+                    None,
+                );
+                return;
+            }
+        }
+        self.on_action(press.action, None);
+    }
 
     fn on_action(&mut self, action: Action, reply: Reply) {
         if action == Action::Quit {

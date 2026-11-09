@@ -10,6 +10,7 @@ mod ipc;
 mod notify;
 mod overlay;
 mod record;
+mod shortcuts;
 mod toast;
 mod tray;
 mod util;
@@ -49,6 +50,8 @@ enum Cmd {
     },
     /// Send a raw command to the daemon (`ping`, `shot region`, `rec stop`, `quit`).
     Ctl { words: Vec<String> },
+    /// Check that macOS's own screenshot shortcuts don't fire on SnapAI's hotkeys.
+    Doctor,
     /// Show or create the config file.
     Config {
         /// Create the config file with defaults if it doesn't exist.
@@ -146,6 +149,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::Doctor => doctor(&cfg),
         Cmd::Config { init } => {
             let path = if init {
                 match Config::ensure_file() {
@@ -178,6 +182,30 @@ fn via_daemon_or_oneshot(cfg: Config, cmd: &str, action: Action) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Print each hotkey and whether a macOS screenshot shortcut also fires on it.
+fn doctor(cfg: &Config) -> ExitCode {
+    use std::str::FromStr;
+    let mut conflicts = 0;
+    for (spec, action) in hotkeys::configured(&cfg.hotkeys) {
+        let status = match global_hotkey::hotkey::HotKey::from_str(spec) {
+            Err(e) => format!("err invalid hotkey: {e}"),
+            Ok(hk) => match shortcuts::system_owner(&hk) {
+                Some(owner) => {
+                    conflicts += 1;
+                    format!("err macOS \"{owner}\" fires too")
+                }
+                None => "ok".to_string(),
+            },
+        };
+        println!("{:<12} {:<16} {status}", format!("{action:?}"), spec.trim());
+    }
+    if conflicts == 0 {
+        return ExitCode::SUCCESS;
+    }
+    println!("fix: {} (in the SnapAI repo; `restore` undoes it)", shortcuts::FIX);
+    ExitCode::FAILURE
 }
 
 fn print_reply(reply: &str) -> ExitCode {
