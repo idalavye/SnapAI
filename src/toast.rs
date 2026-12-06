@@ -43,6 +43,9 @@ const BUTTON_W: f64 = 66.0;
 const BUTTON_H: f64 = 22.0;
 const HEIGHT: f64 = BUTTON_Y + BUTTON_H + PAD;
 const MARGIN: f64 = 16.0;
+/// Close button: a dark circle with an × over the thumbnail's top-right corner.
+const CLOSE: f64 = 22.0;
+const CLOSE_INSET: f64 = 6.0;
 
 const DISMISS_SECS: f64 = 7.0;
 const SLIDE: f64 = 32.0;
@@ -113,6 +116,11 @@ define_class!(
             if let Some(p) = &self.ivars().target {
                 crate::notify::open(p);
             }
+            dismiss();
+        }
+
+        #[unsafe(method(close:))]
+        fn close(&self, _sender: Option<&AnyObject>) {
             dismiss();
         }
 
@@ -209,6 +217,8 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
     thumb.setImage(image.as_deref());
     view.addSubview(&thumb);
 
+    view.addSubview(&close_button(mtm, &view));
+
     let text_w = WIDTH - 2.0 * PAD;
 
     let title_label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
@@ -265,6 +275,41 @@ pub fn show(mtm: MainThreadMarker, title: &str, body: &str, target: Option<&Path
         }
     });
     let _ = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(DISMISS_SECS, false, &block) };
+}
+
+/// The × that dismisses the toast without opening anything.
+fn close_button(mtm: MainThreadMarker, view: &ToastView) -> Retained<NSButton> {
+    let frame = NSRect::new(
+        NSPoint::new(WIDTH - PAD - CLOSE_INSET - CLOSE, PAD + CLOSE_INSET),
+        NSSize::new(CLOSE, CLOSE),
+    );
+    let button = NSButton::initWithFrame(NSButton::alloc(mtm), frame);
+    button.setBordered(false);
+    button.setTitle(&NSString::from_str(""));
+    unsafe {
+        button.setTarget(Some(view));
+        button.setAction(Some(sel!(close:)));
+    }
+    button.setToolTip(Some(&NSString::from_str("Close")));
+    if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str("xmark"),
+        Some(&NSString::from_str("Close")),
+    ) {
+        image.setSize(NSSize::new(9.0, 9.0));
+        button.setImage(Some(&image));
+    }
+    button.setImageScaling(NSImageScaling::ScaleNone);
+    button.setContentTintColor(Some(&NSColor::whiteColor()));
+    button.setWantsLayer(true);
+    let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*button, layer] };
+    if let Some(layer) = layer {
+        let fill = NSColor::blackColor().colorWithAlphaComponent(0.55).CGColor();
+        unsafe {
+            let _: () = msg_send![&*layer, setCornerRadius: CLOSE / 2.0];
+            let _: () = msg_send![&*layer, setBackgroundColor: &*fill];
+        }
+    }
+    button
 }
 
 /// Hide the current toast, if any (slides out to the right while fading).
