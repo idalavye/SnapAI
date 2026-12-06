@@ -238,3 +238,7 @@ pub fn reveal_in_finder(path: &std::path::Path) {
 pub fn open(path: &std::path::Path) {
     let _ = Command::new("open").arg(path).spawn();
 }
+
+pub fn open_url(url: &str) {
+    let _ = Command::new("open").arg(url).spawn();
+}

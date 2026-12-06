@@ -15,7 +15,15 @@ clipboard immediately; files are written to `~/Pictures/SnapAI` as well.
 * Native ScreenCaptureKit, no Electron, no Swift runtime; capture-to-clipboard is
   typically well under 100 ms.
 
-## Build & install
+## Install
+
+Download `SnapAI-<version>-arm64.dmg` from [the latest release](https://github.com/idalavye/SnapAI/releases/latest),
+open it and drag SnapAI to Applications. Releases are signed with a Developer ID and notarized. SnapAI tells you when a
+newer version is out (menu bar → Check for Updates…, or `snapai update`); "Update and Relaunch" downloads it, checks
+its checksum, signature, team and notarization, swaps it in and reopens. What changed is in [CHANGELOG.md](CHANGELOG.md);
+how releases are made is in [RELEASING.md](RELEASING.md).
+
+## Build from source
 
 ```bash
 cargo build --release            # target/release/snapai

@@ -13,6 +13,7 @@ mod record;
 mod shortcuts;
 mod toast;
 mod tray;
+mod update;
 mod util;
 
 use std::process::ExitCode;
@@ -50,6 +51,11 @@ enum Cmd {
     },
     /// Send a raw command to the daemon (`ping`, `shot region`, `rec stop`, `quit`).
     Ctl { words: Vec<String> },
+    /// Look for a newer release; `--install` updates the running daemon and relaunches it.
+    Update {
+        #[arg(long)]
+        install: bool,
+    },
     /// Check that macOS's own screenshot shortcuts don't fire on SnapAI's hotkeys.
     Doctor,
     /// Show or create the config file.
@@ -149,6 +155,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cmd::Update { install } => update_cmd(install),
         Cmd::Doctor => doctor(&cfg),
         Cmd::Config { init } => {
             let path = if init {
@@ -182,6 +189,25 @@ fn via_daemon_or_oneshot(cfg: Config, cmd: &str, action: Action) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn update_cmd(install: bool) -> ExitCode {
+    if let Some(reply) = ipc::try_send(if install { "update install" } else { "update check" }) {
+        return print_reply(&reply);
+    }
+    if install {
+        eprintln!("err no daemon running (start SnapAI, then run `snapai update --install`)");
+        return ExitCode::FAILURE;
+    }
+    match update::check() {
+        Ok(Some(r)) => println!("ok {} is available (running {})\n{}", r.version, update::CURRENT, r.page_url),
+        Ok(None) => println!("ok up to date ({})", update::CURRENT),
+        Err(e) => {
+            eprintln!("err {e:#}");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// Print each hotkey and whether a macOS screenshot shortcut also fires on it.

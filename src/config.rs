@@ -17,6 +17,20 @@ pub struct Config {
     pub record: RecordConfig,
     pub hotkeys: HotkeyConfig,
     pub notify: NotifyConfig,
+    pub updates: UpdatesConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    /// Look for a newer release about 20 s after launch and then once a day.
+    pub auto: bool,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self { auto: true }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -81,6 +95,7 @@ impl Default for Config {
             record: RecordConfig::default(),
             hotkeys: HotkeyConfig::default(),
             notify: NotifyConfig::default(),
+            updates: UpdatesConfig::default(),
         }
     }
 }
@@ -175,6 +190,11 @@ record = "Cmd+Shift+5"
 banner = true
 sound = true
 sound_file = "/System/Library/Sounds/Tink.aiff"
+
+[updates]
+# Look for a newer release about 20 seconds after launch, then once a day.
+# Only the released app asks; the request carries no identifier or version.
+auto = true
 "##;
 
 impl Config {

@@ -3,6 +3,9 @@
 # Usage: scripts/bundle.sh [--install]   (--install copies to /Applications)
 set -e
 cd "$(dirname "$0")/.."
+# The version is Cargo.toml's; the build number is the commit count.
+VERSION=$(sed -n '/^\[package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p;}' Cargo.toml | head -1)
+BUILD=${SNAPAI_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}
 cargo build --release
 APP=target/SnapAI.app
 rm -rf "$APP"
@@ -10,6 +13,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/snapai "$APP/Contents/MacOS/snapai"
 [ -f assets/AppIcon.icns ] || python3 scripts/make-icon.py
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# "What's new" reads it, offline.
+cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -18,8 +23,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>SnapAI</string>
   <key>CFBundleDisplayName</key><string>SnapAI</string>
   <key>CFBundleIdentifier</key><string>dev.snapai.app</string>
-  <key>CFBundleVersion</key><string>0.1.0</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>snapai</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -40,7 +45,11 @@ IDS="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 if [ -z "$IDENTITY" ] && echo "$IDS" | grep -q "Apple Development"; then IDENTITY="Apple Development"; fi
 if [ -z "$IDENTITY" ] && echo "$IDS" | grep -q "SnapAI Dev"; then IDENTITY="SnapAI Dev"; fi
 if [ -n "$IDENTITY" ]; then
-  codesign --force --sign "$IDENTITY" --identifier dev.snapai.app "$APP"
+  # A Developer ID signature (releases) needs the hardened runtime and a secure timestamp to be notarized.
+  case "$IDENTITY" in
+    "Developer ID"*) codesign --force --options runtime --timestamp --sign "$IDENTITY" --identifier dev.snapai.app "$APP" ;;
+    *) codesign --force --sign "$IDENTITY" --identifier dev.snapai.app "$APP" ;;
+  esac
   echo "signed with '$IDENTITY'"
 else
   codesign --force --sign - --identifier dev.snapai.app "$APP"

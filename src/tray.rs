@@ -10,6 +10,7 @@ use crate::util::fmt_duration;
 pub struct Tray {
     icon: TrayIcon,
     rec_item: MenuItem,
+    update_item: MenuItem,
 }
 
 impl Tray {
@@ -22,6 +23,7 @@ impl Tray {
         let rec = MenuItem::with_id("rec", format!("Start Recording\t{}", hk.record), true, None);
         let open_dir = MenuItem::with_id("open_dir", "Open Captures Folder", true, None);
         let open_cfg = MenuItem::with_id("open_cfg", "Edit Config…", true, None);
+        let update = MenuItem::with_id("update", "Check for Updates…", true, None);
         let quit = MenuItem::with_id("quit", "Quit SnapAI", true, None);
         menu.append_items(&[
             &region,
@@ -32,6 +34,7 @@ impl Tray {
             &PredefinedMenuItem::separator(),
             &open_dir,
             &open_cfg,
+            &update,
             &PredefinedMenuItem::separator(),
             &quit,
         ])?;
@@ -45,7 +48,15 @@ impl Tray {
             .with_tooltip("SnapAI")
             .build()
             .context("tray icon")?;
-        Ok(Self { icon, rec_item: rec })
+        Ok(Self { icon, rec_item: rec, update_item: update })
+    }
+
+    /// `Some(version)` once a newer release is known.
+    pub fn set_update(&self, version: Option<&str>) {
+        match version {
+            Some(v) => self.update_item.set_text(format!("Update to {v} and Relaunch")),
+            None => self.update_item.set_text("Check for Updates…"),
+        }
     }
 
     pub fn set_recording(&self, elapsed: Option<f64>) {

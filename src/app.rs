@@ -27,6 +27,7 @@ use crate::overlay::{Overlay, OverlayResult, Selection};
 use crate::record::{RecordOptions, RecordResult, Recorder};
 use crate::shortcuts;
 use crate::tray::Tray;
+use crate::update;
 use crate::util::{timestamp, SendRetained};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +39,8 @@ pub enum Action {
     RecStart,
     RecStop,
     Quit,
+    UpdateCheck,
+    UpdateInstall,
 }
 
 impl Action {
@@ -51,6 +54,8 @@ impl Action {
             ("rec", Some("start")) => Some(Action::RecStart),
             ("rec", Some("stop")) => Some(Action::RecStop),
             ("quit", _) => Some(Action::Quit),
+            ("update", None | Some("check")) => Some(Action::UpdateCheck),
+            ("update", Some("install")) => Some(Action::UpdateInstall),
             _ => None,
         }
     }
@@ -69,6 +74,16 @@ pub enum Event {
     RecStarted(Result<(), String>),
     RecStopped(Result<RecordResult, String>),
     Tick,
+    Update(UpdateEvent),
+}
+
+/// What the update thread reports back.
+pub enum UpdateEvent {
+    /// A check finished. `manual` = the user asked, so say the answer even when it is "up to date".
+    Checked { result: Result<Option<update::Release>, String>, manual: bool },
+    /// The new version is staged and the swap is waiting for us to quit.
+    Staged,
+    Failed(String),
 }
 
 thread_local! {
@@ -114,6 +129,9 @@ pub struct App {
     queue: Vec<(Action, Reply)>,
     content: Option<SendRetained<SCShareableContent>>,
     tray: Option<Tray>,
+    /// A newer release we know of.
+    update: Option<update::Release>,
+    updating: bool,
     _hotkeys: Option<Hotkeys>,
 }
 
@@ -157,6 +175,8 @@ pub fn run(cfg: Config, initial: Option<Action>, oneshot: bool) -> Result<()> {
         queue: Vec::new(),
         content: None,
         tray: None,
+        update: None,
+        updating: false,
         _hotkeys: None,
     }));
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
@@ -171,6 +191,7 @@ pub fn run(cfg: Config, initial: Option<Action>, oneshot: bool) -> Result<()> {
                     "window" => Some(Action::ShotWindow),
                     "rec" => Some(Action::RecToggle),
                     "quit" => Some(Action::Quit),
+                    "update" => Some(Action::UpdateInstall),
                     "open_dir" => {
                         notify::open(&Config::load().unwrap_or_default().output_dir());
                         None
@@ -203,6 +224,7 @@ pub fn run(cfg: Config, initial: Option<Action>, oneshot: bool) -> Result<()> {
             },
         })?;
         log::info!("snapai daemon ready");
+        App::start_updates(&app);
     }
 
     if let Some(a) = initial {
@@ -232,6 +254,7 @@ impl App {
             Event::RecStarted(r) => a.on_rec_started(r),
             Event::RecStopped(r) => a.on_rec_stopped(r),
             Event::Tick => a.on_tick(),
+            Event::Update(u) => a.on_update(u),
         }
     }
 
@@ -328,6 +351,11 @@ impl App {
             self.exit();
             return;
         }
+        match action {
+            Action::UpdateCheck => return self.update_check(reply, true),
+            Action::UpdateInstall => return self.update_install(reply),
+            _ => {}
+        }
         if self.busy() {
             if action == Action::RecStop {
                 // Ignore; stop only applies when recording.
@@ -380,7 +408,155 @@ impl App {
                     action == Action::ShotWindow,
                 );
             }
-            Action::Quit => unreachable!(),
+            Action::Quit | Action::UpdateCheck | Action::UpdateInstall => unreachable!(),
+        }
+    }
+
+    // ---------- updates ----------
+
+    /// Daemon start: tidy up, show "What's new" once after an update, and schedule the daily check.
+    fn start_updates(app: &Rc<RefCell<App>>) {
+        if !update::is_released_app() {
+            return;
+        }
+        update::clean_leftovers();
+        let mut state = update::State::load();
+        let auto = app.borrow().cfg.updates.auto;
+        if state.last_seen.as_deref() != Some(update::CURRENT) {
+            if state.last_seen.is_some() {
+                if let Some(notes) = update::whats_new(update::CURRENT) {
+                    let a = app.borrow();
+                    notify::banner(&a.cfg.notify, &format!("SnapAI {} — what's new", update::CURRENT), &notes, None);
+                }
+            }
+            state.last_seen = Some(update::CURRENT.to_string());
+            state.save();
+        }
+        if !auto {
+            return;
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            loop {
+                let wait = update::State::load().due_in(update::now());
+                if wait > 0 {
+                    std::thread::sleep(std::time::Duration::from_secs(wait as u64));
+                }
+                let result = update::check().map_err(|e| format!("{e:#}"));
+                let mut s = update::State::load();
+                s.last_check = update::now();
+                s.save();
+                post(Event::Update(UpdateEvent::Checked { result, manual: false }));
+                std::thread::sleep(std::time::Duration::from_secs(60));
+            }
+        });
+    }
+
+    fn update_check(&mut self, reply: Reply, manual: bool) {
+        let tx = reply;
+        std::thread::spawn(move || {
+            let result = update::check().map_err(|e| format!("{e:#}"));
+            let msg = match &result {
+                Ok(Some(r)) => format!("ok {} is available (running {})", r.version, update::CURRENT),
+                Ok(None) => format!("ok up to date ({})", update::CURRENT),
+                Err(e) => format!("err {e}"),
+            };
+            if let Some(tx) = tx {
+                let _ = tx.send(msg);
+            }
+            post(Event::Update(UpdateEvent::Checked { result, manual }));
+        });
+    }
+
+    /// The tray item and `snapai update --install`: look up the new version if we do not know one yet, then install it.
+    fn update_install(&mut self, reply: Reply) {
+        if self.updating {
+            if let Some(tx) = reply {
+                let _ = tx.send("err already updating".into());
+            }
+            return;
+        }
+        if matches!(self.phase, Phase::Recording(_)) || self.busy() {
+            let msg = "SnapAI is capturing; update when it is done";
+            notify::banner(&self.cfg.notify, "SnapAI", msg, None);
+            if let Some(tx) = reply {
+                let _ = tx.send(format!("err {msg}"));
+            }
+            return;
+        }
+        let Some(release) = self.update.clone() else {
+            // Nothing known yet: this click is a check.
+            return self.update_check(reply, true);
+        };
+        if let Some(why) = update::cannot_install() {
+            notify::banner(
+                &self.cfg.notify,
+                "SnapAI can't update itself",
+                &format!("{why}. Opening the release page."),
+                None,
+            );
+            notify::open_url(&release.page_url);
+            if let Some(tx) = reply {
+                let _ = tx.send(format!("err {why}"));
+            }
+            return;
+        }
+        self.updating = true;
+        notify::banner(&self.cfg.notify, "Updating SnapAI", &format!("Downloading {}…", release.version), None);
+        if let Some(tx) = reply {
+            let _ = tx.send(format!("ok updating to {}", release.version));
+        }
+        std::thread::spawn(move || match update::install(&release) {
+            Ok(()) => post(Event::Update(UpdateEvent::Staged)),
+            Err(e) => post(Event::Update(UpdateEvent::Failed(format!("{e:#}")))),
+        });
+    }
+
+    fn on_update(&mut self, ev: UpdateEvent) {
+        match ev {
+            UpdateEvent::Checked { result, manual } => match result {
+                Ok(Some(release)) => {
+                    if let Some(tray) = &self.tray {
+                        tray.set_update(Some(&release.version));
+                    }
+                    let mut state = update::State::load();
+                    if manual || state.notified.as_deref() != Some(release.version.as_str()) {
+                        let body = if release.notes.is_empty() {
+                            "Menu bar → Update and Relaunch".to_string()
+                        } else {
+                            format!("{}\n\nMenu bar → Update and Relaunch", release.notes)
+                        };
+                        notify::banner(&self.cfg.notify, &format!("SnapAI {} is available", release.version), &body, None);
+                        state.notified = Some(release.version.clone());
+                        state.save();
+                    }
+                    self.update = Some(release);
+                }
+                Ok(None) => {
+                    self.update = None;
+                    if let Some(tray) = &self.tray {
+                        tray.set_update(None);
+                    }
+                    if manual {
+                        notify::banner(&self.cfg.notify, "SnapAI is up to date", &format!("Version {}", update::CURRENT), None);
+                    }
+                }
+                Err(e) => {
+                    log::warn!("update check failed: {e}");
+                    if manual {
+                        notify::banner(&self.cfg.notify, "Couldn't check for updates", &e, None);
+                    }
+                }
+            },
+            UpdateEvent::Staged => {
+                log::info!("update staged; quitting so it can be swapped in");
+                self.exit();
+            }
+            UpdateEvent::Failed(e) => {
+                self.updating = false;
+                log::warn!("update failed: {e}");
+                notify::banner(&self.cfg.notify, "Update failed", &e, None);
+            }
         }
     }
 
